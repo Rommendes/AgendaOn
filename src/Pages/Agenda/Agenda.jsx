@@ -457,21 +457,6 @@ const AgendaAtendimento = () => {
         return;
       }
 
-      // await enviarLembreteDeAgendamento(proximoAgendamento);
-
-      // setFilaLembretes((prev) => ({
-      //   ...prev,
-      //   indiceAtual: proximoIndice,
-      // }));
-
-      // const historicoSalvo = await salvarHistoricoLembrete(proximoAgendamento);
-
-      // if (!historicoSalvo) {
-      //   mostrarMensagem(
-      //     'erro',
-      //     'O lembrete foi aberto, mas não foi possível registrar o histórico.'
-      //   );
-      // }
       const resultado = await enviarLembreteDeAgendamento(proximoAgendamento);
 
       if (resultado !== 'enviado') {
@@ -1422,11 +1407,12 @@ const AgendaAtendimento = () => {
 
                 <div className="flex justify-end">
                   <button
-                    className={
+                    type="button"
+                    className={`inline-flex min-h-9 items-center justify-center rounded-md border px-4 py-2 text-sm font-semibold ${
                       mensagemSistema.tipo === 'erro'
-                        ? 'btn btn-red'
-                        : 'btn btn-icone border-secondary text-secondary hover:bg-primary/5 hover:text-primary'
-                    }
+                        ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
+                        : 'border-secondary bg-white text-secondary hover:bg-primary/5 hover:text-primary'
+                    }`}
                     onClick={() =>
                       setMensagemSistema({
                         aberta: false,

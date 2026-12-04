@@ -23,7 +23,7 @@ export default function Home() {
             mais que agenda, sua parceira de gestão.
           </p>
           {empresa && (
-            <div className="mt-3 text-sm text-primary">
+            <div className="mt-3 text-sm text-secondary">
               <p className="font-semibold">{empresa.nome}</p>
               <p className="capitalize">{papel}</p>
             </div>

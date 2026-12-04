@@ -417,7 +417,6 @@ export default function LembreteAgendamentos() {
                   disabled={enviando}
                   onClick={() => {
                     setFila(null);
-                    setAberturaPendente(null);
                   }}
                   className="mt-3 text-sm text-secondary underline disabled:opacity-50"
                 >

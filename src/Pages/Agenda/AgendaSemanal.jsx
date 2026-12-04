@@ -269,7 +269,7 @@ export default function AgendaSemanal() {
                   className="mb-5 rounded-lg border border-primary/30 bg-white pt-5 shadow-sm"
                 >
                   {/* Cabeçalho da semana */}
-                  <div className="flex items-center justify-between gap-3 border-b border-primary/20 px-3 py-3 sm:px-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-primary/20 px-3 py-3 sm:px-4 md:flex-nowrap">
                     <h2 className="whitespace-nowrap text-lg font-semibold text-primary sm:text-xl">
                       Semana{' '}
                       <span className="font-bold text-secondary">
@@ -297,7 +297,7 @@ export default function AgendaSemanal() {
                     {sem.dias.map(([dataISO, ags]) => (
                       <div key={dataISO}>
                         {/* Cabeçalho do dia */}
-                        <div className="mb-1 flex items-center justify-between gap-2 py-1.5">
+                        <div className="mb-1 flex flex-col gap-2 py-1.5 md:flex-row md:items-center md:justify-between">
                           <div className="flex min-w-0 items-center gap-2 text-sm font-semibold text-primary sm:text-base">
                             <CalendarClock
                               size={19}
@@ -317,7 +317,7 @@ export default function AgendaSemanal() {
                           <button
                             type="button"
                             title={`Enviar lembretes de ${formatarBRDataISO(dataISO)}`}
-                            className="btn-icone inline-flex h-9 w-9 shrink-0 items-center justify-center text-secondary md:w-auto md:gap-2 md:px-3"
+                            className="flex h-9 w-full shrink-0 items-center justify-end whitespace-nowrap text-sm text-secondary underline underline-offset-4 disabled:opacity-50 md:w-auto md:gap-2 md:px-3"
                             onClick={async () => {
                               const { enviados, copiados } =
                                 await enviarLembretesEmLote(ags, {
@@ -332,12 +332,7 @@ export default function AgendaSemanal() {
                             }}
                             aria-label={`Enviar lembretes do dia ${formatarBRDataISO(dataISO)}`}
                           >
-                            <Send size={18} aria-hidden="true" />
-
-                            <span className="hidden whitespace-nowrap text-sm font-medium md:inline">
-                              Enviar {ags.length}{' '}
-                              {ags.length === 1 ? 'lembrete' : 'lembretes'}
-                            </span>
+                            Enviar lembrete para todos.
                           </button>
                         </div>
 
