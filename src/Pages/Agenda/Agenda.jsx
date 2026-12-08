@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import StatusBadge from '../../Componentes/StatusBadge/StatusBadge';
 import getStatusBadge from '../../Componentes/Utilitarios/getStatusBadge';
 import { useEffect, useState, Fragment } from 'react';
@@ -34,6 +34,7 @@ function formatarValor(valor) {
 
 const AgendaAtendimento = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { empresaId, loadingEmpresa, erroEmpresa } = useAuth();
   const [statusLocal, setStatusLocal] = useState({});
   const [clientes, setClientes] = useState([]);
@@ -43,7 +44,7 @@ const AgendaAtendimento = () => {
     onConfirm: null,
   });
   const [novoAgendamento, setNovoAgendamento] = useState({
-    data: '',
+    data: (searchParams.get('data') || '').split('-').reverse().join('/'),
     horario: '',
     cliente_id: '',
     servico: '',

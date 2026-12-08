@@ -1,18 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import { supabase } from '../../api/supabaseClient.js';
 import Header from '../../Componentes/Header/Header.jsx';
+import { Link } from 'react-router-dom';
 import {
-  enviarLembretesEmLote,
-  enviarLembreteDeAgendamento,
+  abrirWhatsApp,
+  copiarTexto,
+  montarTextoLembreteDeAgendamento,
 } from '../../utils/whatsapp.jsx';
-import {
-  BellRing,
-  CalendarClock,
-  CalendarDays,
-  Send,
-  Printer,
-} from 'lucide-react';
+
+import { BellRing, CalendarClock, CalendarDays, Printer } from 'lucide-react';
 import { createLogger } from '../../lib/logger.js';
+import { useAuth } from '../../context/AuthContext';
+
 const logger = createLogger('AgendaSemanal');
 
 // --- helpers simples ---
@@ -74,12 +73,28 @@ function getISOWeekInfo(dateISO) {
 }
 
 export default function AgendaSemanal() {
+  const { empresaId, loadingEmpresa, erroEmpresa } = useAuth();
   const [agendamentos, setAgendamentos] = useState([]);
   const [carregando, setCarregando] = useState(true);
+  const [dataPesquisa, setDataPesquisa] = useState('');
+  const [nomePesquisa, setNomePesquisa] = useState('');
   const [aviso, setAviso] = useState({
     aberto: false,
     mensagem: '',
   });
+
+  const [fila, setFila] = useState(null);
+  const [enviando, setEnviando] = useState(false);
+  const [avisoFila, setAvisoFila] = useState('');
+
+  const operacaoEmAndamento = useRef(false);
+  const versaoFila = useRef(0);
+
+  useEffect(() => {
+    versaoFila.current += 1;
+    setFila(null);
+    setAvisoFila('');
+  }, [empresaId, loadingEmpresa, erroEmpresa, dataPesquisa]);
 
   const abrirAviso = (mensagem) => {
     setAviso({
@@ -93,6 +108,146 @@ export default function AgendaSemanal() {
       aberto: false,
       mensagem: '',
     });
+  };
+
+  const enviarUm = async (ag) => {
+    if (operacaoEmAndamento.current) return;
+
+    if (loadingEmpresa || erroEmpresa || !empresaId) {
+      abrirAviso(erroEmpresa || 'Aguarde o carregamento do salão.');
+      return;
+    }
+
+    if (ag?.empresa_id !== empresaId) {
+      abrirAviso('O agendamento não pertence ao salão atual.');
+      return;
+    }
+
+    if (ag.status_agendamento !== 'agendado') {
+      abrirAviso('Somente atendimentos agendados recebem lembretes.');
+      return;
+    }
+
+    operacaoEmAndamento.current = true;
+    setEnviando(true);
+    setAvisoFila('');
+
+    const versaoAtual = versaoFila.current;
+
+    try {
+      const nome = ag.clientes?.nome || 'Cliente';
+      const telefone = String(ag.clientes?.telefone || '').replace(/\D/g, '');
+
+      const texto = montarTextoLembreteDeAgendamento(ag);
+
+      const nacional = [10, 11].includes(telefone.length);
+      const internacional =
+        [12, 13].includes(telefone.length) && telefone.startsWith('55');
+
+      if (!nacional && !internacional) {
+        const copiou = await copiarTexto(texto);
+
+        if (versaoFila.current === versaoAtual) {
+          setAvisoFila(
+            `Telefone inválido para ${nome}. ${
+              copiou ? 'Mensagem copiada. ' : ''
+            }Use “Pular cliente” para continuar.`
+          );
+        }
+
+        return;
+      }
+
+      const numero = nacional ? `55${telefone}` : telefone;
+
+      abrirWhatsApp(numero, texto);
+
+      // Registra uma solicitação de abertura, sem confirmar o envio.
+      setFila((atual) => {
+        if (
+          !atual ||
+          versaoFila.current !== versaoAtual ||
+          atual.lista[atual.indice]?.id !== ag.id
+        ) {
+          return atual;
+        }
+
+        return { ...atual, indice: atual.indice + 1 };
+      });
+
+      const { error } = await supabase.from('lembretes_enviados').insert([
+        {
+          empresa_id: empresaId,
+          agendamento_id: ag.id,
+          cliente_id: ag.cliente_id,
+          cliente_nome: nome,
+          telefone: numero,
+          mensagem: texto,
+          tipo: 'lembrete_agendamento',
+          status: 'abertura_solicitada',
+        },
+      ]);
+
+      if (error) throw error;
+    } catch (error) {
+      logger.error('Erro na solicitação do lembrete:', error);
+
+      if (versaoFila.current === versaoAtual) {
+        setAvisoFila(
+          'Não foi possível concluir o registro. Confira o WhatsApp e o histórico antes de repetir.'
+        );
+      }
+    } finally {
+      operacaoEmAndamento.current = false;
+      setEnviando(false);
+    }
+  };
+
+  const iniciarFila = (lista) => {
+    if (operacaoEmAndamento.current || fila) return;
+
+    if (loadingEmpresa || erroEmpresa || !empresaId) {
+      abrirAviso(erroEmpresa || 'Aguarde o carregamento do salão.');
+      return;
+    }
+
+    const agendados = lista.filter(
+      (ag) => ag.status_agendamento === 'agendado'
+    );
+
+    if (agendados.length === 0) {
+      abrirAviso('Não há atendimentos agendados para enviar lembretes.');
+      return;
+    }
+
+    if (agendados.some((ag) => ag.empresa_id !== empresaId)) {
+      abrirAviso('Há um agendamento que não pertence ao salão atual.');
+      return;
+    }
+
+    versaoFila.current += 1;
+    setAvisoFila('');
+    setFila({ lista: [...agendados], indice: 0 });
+
+    // Abre a primeira conversa diretamente no clique.
+    enviarUm(agendados[0]);
+  };
+
+  const pularCliente = () => {
+    if (operacaoEmAndamento.current) return;
+
+    setAvisoFila('');
+    setFila((atual) =>
+      atual ? { ...atual, indice: atual.indice + 1 } : atual
+    );
+  };
+
+  const fecharFila = () => {
+    if (operacaoEmAndamento.current) return;
+
+    versaoFila.current += 1;
+    setFila(null);
+    setAvisoFila('');
   };
 
   const imprimirSemana = (ano, numeroSemana) => {
@@ -181,34 +336,86 @@ export default function AgendaSemanal() {
     };
   };
   useEffect(() => {
-    (async () => {
-      setCarregando(true);
-      const { data, error } = await supabase
-        .from('agendamentos')
-        .select(
-          `
-          id, data, horario, servico, valor, pagamento, obs, cliente_id,
-          clientes ( id, nome, telefone )
-        `
-        )
-        .gte('data', hojeISO()) // somente hoje em diante
-        .order('data', { ascending: true })
-        .order('horario', { ascending: true });
+    let ativo = true;
 
-      if (error) {
-        logger.error('Erro ao buscar agendamentos:', error);
-        setAgendamentos([]);
-      } else {
-        setAgendamentos(data || []);
-      }
+    setAgendamentos([]);
+
+    if (loadingEmpresa || erroEmpresa || !empresaId) {
       setCarregando(false);
-    })();
-  }, []);
+
+      return () => {
+        ativo = false;
+      };
+    }
+
+    const buscarAgendamentos = async () => {
+      setCarregando(true);
+
+      try {
+        let consulta = supabase
+          .from('agendamentos')
+          .select(
+            `
+    id, empresa_id, data, horario, servico, valor,
+    pagamento, obs, cliente_id, status_agendamento,
+    clientes (id, nome, telefone)
+    `
+          )
+          .eq('empresa_id', empresaId);
+
+        if (dataPesquisa) {
+          consulta = consulta.eq('data', dataPesquisa);
+        } else {
+          consulta = consulta.gte('data', hojeISO());
+        }
+
+        const { data, error } = await consulta
+          .order('data', { ascending: true })
+          .order('horario', { ascending: true });
+
+        if (error) throw error;
+
+        if (ativo) setAgendamentos(data || []);
+      } catch (error) {
+        logger.error('Erro ao buscar agendamentos:', error);
+
+        if (ativo) {
+          setAgendamentos([]);
+          abrirAviso('Não foi possível carregar os agendamentos.');
+        }
+      } finally {
+        if (ativo) setCarregando(false);
+      }
+    };
+
+    buscarAgendamentos();
+
+    return () => {
+      ativo = false;
+    };
+  }, [empresaId, loadingEmpresa, erroEmpresa, dataPesquisa]);
+
+  const agendamentosFiltrados = useMemo(() => {
+    const normalizar = (texto) =>
+      String(texto || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLocaleLowerCase('pt-BR')
+        .trim();
+
+    const busca = normalizar(nomePesquisa);
+
+    if (dataPesquisa || !busca) return agendamentos;
+
+    return agendamentos.filter((ag) =>
+      normalizar(ag.clientes?.nome).includes(busca)
+    );
+  }, [agendamentos, nomePesquisa, dataPesquisa]);
 
   // Agrupa por semana (ISO) e por dia
   const semanas = useMemo(() => {
     const mapa = new Map(); // chave: `${ano}-W${semana}`
-    for (const ag of agendamentos) {
+    for (const ag of agendamentosFiltrados) {
       const { ano, semana } = getISOWeekInfo(ag.data);
       const chave = `${ano}-W${String(semana).padStart(2, '0')}`;
       if (!mapa.has(chave)) mapa.set(chave, { ano, semana, dias: new Map() });
@@ -234,7 +441,7 @@ export default function AgendaSemanal() {
     });
 
     return array;
-  }, [agendamentos]);
+  }, [agendamentosFiltrados]);
 
   return (
     <>
@@ -251,16 +458,91 @@ export default function AgendaSemanal() {
                   className="shrink-0 text-secondary sm:h-6 sm:w-6"
                 />
 
-                <span>Agenda Semanal (atual e futura)</span>
+                <span>
+                  {dataPesquisa
+                    ? 'Agenda — dia selecionado'
+                    : 'Agenda Semanal (atual e futura)'}
+                </span>
               </h1>
             </div>
+
+            <div className="mb-5 flex flex-wrap items-end gap-3">
+              <div className="w-full sm:w-auto">
+                <label
+                  htmlFor="data-pesquisa-semanal"
+                  className="mb-1 block text-sm font-medium text-primary"
+                >
+                  Escolha uma data para consultar os atendimentos do dia
+                </label>
+
+                <input
+                  id="data-pesquisa-semanal"
+                  type="date"
+                  value={dataPesquisa}
+                  onChange={(e) => setDataPesquisa(e.target.value)}
+                  disabled={enviando || !!fila}
+                  className="input-padrao w-full disabled:opacity-50"
+                />
+              </div>
+
+              {dataPesquisa && (
+                <button
+                  type="button"
+                  onClick={() => setDataPesquisa('')}
+                  disabled={enviando || !!fila}
+                  className="min-h-10 text-sm text-secondary underline underline-offset-4 disabled:opacity-50"
+                >
+                  Ver de hoje em diante
+                </button>
+              )}
+            </div>
+
+            {!dataPesquisa && (
+              <div className="mb-5">
+                <label
+                  htmlFor="nome-pesquisa-semanal"
+                  className="mb-1 block text-sm font-medium text-primary"
+                >
+                  Buscar cliente nos atendimentos futuros
+                </label>
+
+                <input
+                  id="nome-pesquisa-semanal"
+                  type="search"
+                  value={nomePesquisa}
+                  onChange={(e) => setNomePesquisa(e.target.value)}
+                  disabled={enviando || !!fila}
+                  placeholder="Digite o nome do cliente"
+                  className="input-padrao w-full disabled:opacity-50"
+                />
+              </div>
+            )}
+            {dataPesquisa && (
+              <div className="mb-5">
+                <Link
+                  to={`/agenda?data=${dataPesquisa}`}
+                  className={`inline-flex rounded-lg bg-secondary px-4 py-2 text-sm font-medium text-white hover:bg-primary ${
+                    enviando || fila ? 'pointer-events-none opacity-50' : ''
+                  }`}
+                  aria-disabled={enviando || !!fila}
+                  tabIndex={enviando || fila ? -1 : undefined}
+                >
+                  Agendar neste dia
+                </Link>
+              </div>
+            )}
 
             {carregando && <div className="text-cinza/80">Carregando…</div>}
 
             {!carregando && semanas.length === 0 && (
-              <div className="text-cinza/80">Não há agendamentos futuros.</div>
+              <div className="text-cinza/80">
+                {dataPesquisa
+                  ? 'Não há agendamentos no dia selecionado.'
+                  : nomePesquisa.trim()
+                    ? 'Nenhum atendimento encontrado para esse nome nos atendimentos futuros.'
+                    : 'Não há agendamentos futuros.'}
+              </div>
             )}
-
             {!carregando &&
               semanas.map((sem) => (
                 <section
@@ -318,18 +600,17 @@ export default function AgendaSemanal() {
                             type="button"
                             title={`Enviar lembretes de ${formatarBRDataISO(dataISO)}`}
                             className="flex h-9 w-full shrink-0 items-center justify-end whitespace-nowrap text-sm text-secondary underline underline-offset-4 disabled:opacity-50 md:w-auto md:gap-2 md:px-3"
-                            onClick={async () => {
-                              const { enviados, copiados } =
-                                await enviarLembretesEmLote(ags, {
-                                  intervalMs: 2000,
-                                });
-
-                              abrirAviso(
-                                `${formatarBRDataISO(dataISO)}: ${enviados} enviados${
-                                  copiados ? `, ${copiados} copiados` : ''
-                                }.`
-                              );
-                            }}
+                            onClick={() => iniciarFila(ags)}
+                            disabled={
+                              enviando ||
+                              !!fila ||
+                              loadingEmpresa ||
+                              !!erroEmpresa ||
+                              !empresaId ||
+                              !ags.some(
+                                (ag) => ag.status_agendamento === 'agendado'
+                              )
+                            }
                             aria-label={`Enviar lembretes do dia ${formatarBRDataISO(dataISO)}`}
                           >
                             Enviar lembrete para todos.
@@ -407,16 +688,15 @@ export default function AgendaSemanal() {
                                         ag.clientes?.nome || 'este cliente'
                                       }`}
                                       className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-secondary/40 bg-white text-secondary transition hover:bg-secondary/10"
-                                      onClick={async () => {
-                                        const resultado =
-                                          await enviarLembreteDeAgendamento(ag);
-
-                                        if (resultado === 'copiado') {
-                                          abrirAviso(
-                                            'Sem telefone. Mensagem copiada para a área de transferência.'
-                                          );
-                                        }
-                                      }}
+                                      onClick={() => iniciarFila([ag])}
+                                      disabled={
+                                        enviando ||
+                                        !!fila ||
+                                        loadingEmpresa ||
+                                        !!erroEmpresa ||
+                                        !empresaId ||
+                                        ag.status_agendamento !== 'agendado'
+                                      }
                                       aria-label={`Enviar lembrete para ${
                                         ag.clientes?.nome || 'este cliente'
                                       }`}
@@ -453,16 +733,15 @@ export default function AgendaSemanal() {
                                     ag.clientes?.nome || 'este cliente'
                                   }`}
                                   className="btn-icone shrink-0 text-secondary"
-                                  onClick={async () => {
-                                    const resultado =
-                                      await enviarLembreteDeAgendamento(ag);
-
-                                    if (resultado === 'copiado') {
-                                      abrirAviso(
-                                        'Sem telefone. Mensagem copiada para a área de transferência.'
-                                      );
-                                    }
-                                  }}
+                                  onClick={() => iniciarFila([ag])}
+                                  disabled={
+                                    enviando ||
+                                    !!fila ||
+                                    loadingEmpresa ||
+                                    !!erroEmpresa ||
+                                    !empresaId ||
+                                    ag.status_agendamento !== 'agendado'
+                                  }
                                   aria-label={`Enviar lembrete para ${
                                     ag.clientes?.nome || 'este cliente'
                                   }`}
@@ -497,6 +776,75 @@ export default function AgendaSemanal() {
                 </section>
               ))}
           </div>
+
+          {fila && (
+            <div
+              className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="titulo-fila-semanal"
+            >
+              <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg bg-white p-5 shadow-xl">
+                <h2
+                  id="titulo-fila-semanal"
+                  className="mb-3 text-lg font-semibold text-primary"
+                >
+                  Lembretes de agendamentos
+                </h2>
+
+                {avisoFila && (
+                  <p role="status" className="mb-3 text-sm text-red-600">
+                    {avisoFila}
+                  </p>
+                )}
+
+                {fila.indice < fila.lista.length ? (
+                  <>
+                    <p className="mb-4 font-semibold text-primary">
+                      {fila.lista[fila.indice].clientes?.nome || 'Cliente'}
+                      {' · '}
+                      {fila.indice + 1} de {fila.lista.length}
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={enviando}
+                        onClick={() => enviarUm(fila.lista[fila.indice])}
+                        className="rounded-lg bg-primary px-4 py-2 text-white disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {enviando ? 'Registrando...' : 'Próximo lembrete'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={enviando}
+                        onClick={pularCliente}
+                        className="text-sm text-secondary underline underline-offset-4 disabled:opacity-50"
+                      >
+                        Pular cliente
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-sm text-primary">
+                    {enviando
+                      ? 'Registrando último lembrete...'
+                      : 'Fila concluída.'}
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  disabled={enviando}
+                  onClick={fecharFila}
+                  className="mt-5 text-sm text-secondary underline underline-offset-4 disabled:opacity-50"
+                >
+                  Fechar fila
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Modal de aviso */}
           {aviso.aberto && (
